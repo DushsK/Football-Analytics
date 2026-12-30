@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.env
+*.log
+data/
+dist/
+build/
+.DS_Store
+Thumbs.db
