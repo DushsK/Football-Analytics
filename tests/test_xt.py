@@ -147,6 +147,50 @@ def test_location_to_cell_clamps_boundaries() -> None:
     assert location_to_cell(-5.0, 95.0) == (XT_N_Y - 1, 0)
 
 
+@pytest.mark.filterwarnings("error")
+def test_train_xt_grid_empty_events_returns_zero_grid() -> None:
+    grid, info = train_xt_grid([])
+
+    np.testing.assert_array_equal(grid, np.zeros((8, 12)))
+    assert info["converged"] is True
+    assert info["max_delta"] == 0.0
+    assert info["n_shots"] == info["n_moves"] == 0
+
+
+@pytest.mark.filterwarnings("error")
+def test_train_xt_grid_sparse_shots_and_incomplete_pass() -> None:
+    scoring_location = [114.0, 40.0]
+    passing_location = [15.0, 40.0]
+    events = [
+        {
+            "type": {"name": "Shot"},
+            "period": 1,
+            "location": scoring_location,
+            "shot": {"outcome": {"name": outcome}},
+        }
+        for outcome in ("Goal", "Saved")
+    ]
+    events.append(
+        {
+            "type": {"name": "Pass"},
+            "location": passing_location,
+            "pass": {
+                "end_location": scoring_location,
+                "outcome": {"name": "Incomplete"},
+            },
+        }
+    )
+
+    grid, info = train_xt_grid(events)
+
+    expected = np.zeros((8, 12))
+    expected[4, 11] = 0.5  # One goal in two shots; the failed pass transfers no threat.
+    np.testing.assert_array_equal(grid, expected)
+    assert info["converged"] is True
+    assert info["n_moves"] == 1
+    assert info["n_shots"] == 2
+
+
 def test_train_xt_grid_converges_non_negative_and_higher_near_goal() -> None:
     events = _synthetic_xt_events()
     grid, info = train_xt_grid(events, max_iter=100, tol=1e-8)

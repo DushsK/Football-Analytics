@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import pandas as pd
+from matplotlib.collections import PathCollection
+from matplotlib.patches import FancyArrowPatch
+from matplotlib.text import Annotation
 
 from football_match_analytics import pitch
 from football_match_analytics.events import extract_shots
@@ -129,6 +133,83 @@ def test_render_pass_network_draws_recipient_edges(monkeypatch, tmp_path: Path) 
         if patch.__class__.__name__ == "FancyArrowPatch"
     ]
     assert len(arrows) == 1
+
+
+def _capture_pass_network(monkeypatch, tmp_path, rows, min_passes=1):
+    figures = []
+
+    def capture_figure(fig, output_path):
+        fig.canvas.draw()
+        figures.append(fig)
+        return Path(output_path)
+
+    # Leave out the pitch markings, which have their own scatter points.
+    monkeypatch.setattr(pitch, "_draw_full_pitch", lambda ax: None)
+    monkeypatch.setattr(pitch, "_save_figure_atomic", capture_figure)
+    passes = pd.DataFrame(rows, columns=["player", "recipient", "x", "y", "completed"])
+    passes["team"] = "Home FC"
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        render_pass_network(
+            passes, tmp_path / "network.png", team="Home FC", min_passes=min_passes
+        )
+
+    ax = figures[0].axes[0]
+    nodes = [
+        (tuple(offset), size)
+        for c in ax.collections if isinstance(c, PathCollection)
+        for offset, size in zip(c.get_offsets(), c.get_sizes(), strict=True)
+    ]
+    arrows = [patch for patch in ax.patches if isinstance(patch, FancyArrowPatch)]
+    return ax, nodes, arrows
+
+
+def test_render_pass_network_single_player_without_recipient_node(monkeypatch, tmp_path) -> None:
+    ax, nodes, arrows = _capture_pass_network(
+        monkeypatch, tmp_path, [("A", "B", 20, 30, True)]
+    )
+
+    assert len(nodes) == 1
+    assert nodes[0][0] == (20, 30)
+    assert nodes[0][1] > 0
+    assert not arrows
+    labels = [(text.get_text(), text.xy) for text in ax.texts if isinstance(text, Annotation)]
+    assert labels == [("A", (20, 30))]
+
+
+def test_render_pass_network_no_successful_passes(monkeypatch, tmp_path) -> None:
+    ax, nodes, arrows = _capture_pass_network(
+        monkeypatch, tmp_path, [("A", "B", 20, 30, False), ("B", "A", 70, 40, False)]
+    )
+
+    assert not nodes
+    assert not arrows
+    assert "No completed passes to display" in [text.get_text() for text in ax.texts]
+    assert not any(isinstance(text, Annotation) for text in ax.texts)
+
+
+def test_render_pass_network_equal_counts_bidirectional_edges(monkeypatch, tmp_path) -> None:
+    ax, nodes, arrows = _capture_pass_network(
+        monkeypatch,
+        tmp_path,
+        [
+            ("A", "B", 20, 30, True),
+            ("A", "B", 22, 32, True),
+            ("B", "A", 70, 40, True),
+            ("B", "A", 72, 42, True),
+        ],
+        min_passes=2,
+    )
+
+    assert sorted(position for position, _ in nodes) == [(21, 31), (71, 41)]
+    assert nodes[0][1] == nodes[1][1] > 0
+    labels = {text.get_text(): text.xy for text in ax.texts if isinstance(text, Annotation)}
+    assert labels == {"A": (21, 31), "B": (71, 41)}
+    assert len(arrows) == 2
+    assert arrows[0].get_linewidth() == arrows[1].get_linewidth() > 0
+    # One arrow starts on each side of the midpoint between the players.
+    assert sorted(arrow.get_path().vertices[0, 0] < 46 for arrow in arrows) == [False, True]
 
 
 def test_render_shot_map_excludes_shootouts_unless_requested(tmp_path: Path) -> None:
